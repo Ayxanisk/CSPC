@@ -1,0 +1,2 @@
+train_RMSE,test_RMSE,test_MAE,train_R2,train_adj_R2,test_R2
+10.003,11.192,8.896,0.61,0.606,0.58

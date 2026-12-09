@@ -1,0 +1,4 @@
+features,p,test_R2,test_RMSE
+raw features,8,0.58,11.192
+log(age),8,0.804,7.653
+log(age) + w/b instead of water,8,0.806,7.601

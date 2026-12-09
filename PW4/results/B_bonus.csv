@@ -1,0 +1,3 @@
+model,test_accuracy
+"Scaler + KNN(5), all 13 features",0.933
+Scaler + PCA(2) + KNN(5),0.933

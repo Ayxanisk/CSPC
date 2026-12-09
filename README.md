@@ -160,3 +160,343 @@ The synthetic dataset's intended cause is **benzene**. Cadmium looked guilty bec
 ## PW3 data source
 
 Heart Disease (Cleveland), UCI Machine Learning Repository, available at <https://archive.ics.uci.edu/dataset/45/heart+disease>. The Moodle copy supplied for the practical is used here. The synthetic chemical dataset is supplied with the practical.
+
+# PW4 — Machine learning: supervised and unsupervised
+
+Everything in PW4 is reproduced by one command:
+
+```bash
+conda activate cspc
+cd PW4
+snakemake --cores 1
+```
+
+`fetch_concrete.py` downloads the concrete data and writes `data/concrete.csv`; `sessionA.py` (concrete, supervised) writes `results/A_*.csv` and `figures/A_*.png`; `sessionB.py` (wine, unsupervised) writes `results/B_*.csv` and `figures/B_*.png`. `fetch_concrete.py` uses `ucimlrepo` (UCI id 165). If the UCI server cannot be reached, it falls back to `raw/Concrete_Data.xls`, an unmodified copy of the original UCI file (same 1030 rows, same order), so the pipeline still runs offline.
+
+## Session A — Concrete strength (supervised learning)
+
+Data: Yeh, I.-C. (1998). *Concrete Compressive Strength* [Dataset]. UCI Machine Learning Repository. <https://doi.org/10.24432/C5PK67>. Original paper: I.-C. Yeh, "Modeling of strength of high-performance concrete using artificial neural networks", *Cement and Concrete Research* 28(12), 1797–1808 (1998).
+
+### A1. Variables
+
+I renamed the columns by position; the script prints every original name next to its new name, and the order matches.
+
+| New name | Original variable | Role | Unit |
+| --- | --- | --- | --- |
+| `cement` | Cement (component 1) | input | kg/m³ of mixture |
+| `slag` | Blast furnace slag (component 2) | input | kg/m³ |
+| `ash` | Fly ash (component 3) | input | kg/m³ |
+| `water` | Water (component 4) | input | kg/m³ |
+| `superplastic` | Superplasticizer (component 5) | input | kg/m³ |
+| `coarse_agg` | Coarse aggregate (component 6) | input | kg/m³ |
+| `fine_agg` | Fine aggregate (component 7) | input | kg/m³ |
+| `age` | Age | input | days (1–365) |
+| `strength` | Concrete compressive strength | target | MPa |
+
+### A2. Cleaning
+
+The table has **1030 rows, no missing values, and 25 duplicate rows**. After `drop_duplicates()` **1005 rows** remain.
+
+Why duplicates are a problem: after a random split, one copy of a row can land in the training set and the other in the test set. The model is then "tested" on a row it has already seen, so the test score is too optimistic. This is a leak from training to test. It is worst for KNN with K = 1 or an unlimited tree, which can memorise rows exactly.
+
+From `df.describe()`: `coarse_agg` (mean ≈ 974 kg/m³), `fine_agg` (≈ 773) and `cement` (≈ 279) are on much larger numerical scales than `superplastic` (mean ≈ 6, max 32) and `age` (1–365). So any method that uses distances (KNN) or compares coefficients needs scaling.
+
+![Strength vs cement and age](PW4/figures/A2_strength_vs_cement_age.png)
+
+- **Strength vs cement:** a positive but very scattered trend. More cement generally gives stronger concrete, but at the same cement content the strength varies by 40–50 MPa, because the other ingredients and the age also matter.
+- **Strength vs age:** age takes only a few discrete values (3, 7, 14, 28, 56, 90, … days). Strength rises quickly over the first ~28 days and then levels off. The growth is roughly linear in log(age), not in age.
+
+### A3. Split
+
+`train_test_split(X, y, test_size=0.2, random_state=42)` gives **804 training rows and 201 test rows**. From here on, all models and scalers are fitted on the training part only.
+
+### A4. Linear regression
+
+Fitted equation (strength in MPa, ingredients in kg/m³, age in days):
+
+$$\widehat{\text{strength}} = -23.23 + 0.1166\,\text{cement} + 0.0980\,\text{slag} + 0.0846\,\text{ash} - 0.1317\,\text{water} + 0.3301\,\text{superplastic} + 0.0155\,\text{coarse\_agg} + 0.0206\,\text{fine\_agg} + 0.1106\,\text{age}$$
+
+The ingredient coefficients are in MPa per kg/m³, the age coefficient in MPa per day, and the intercept in MPa.
+
+| train RMSE (MPa) | test RMSE (MPa) | test MAE (MPa) | train R² | train adj. R² | test R² |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.003 | 11.192 | 8.896 | 0.610 | 0.606 | 0.580 |
+
+![Residuals vs age](PW4/figures/A4_residuals_vs_age.png)
+
+The residuals are **not random**: they form an arch over log(age). Young samples (≤ 7 days) are over-predicted (mean residual −10.4 MPa), samples of 28–90 days are under-predicted (+9.2 MPa), and the oldest ones are over-predicted again. A straight line in `age` cannot follow a curve that rises fast and then saturates. A systematic pattern in the residuals means the model has the wrong functional form: there is structure left in the data that the model did not capture, so its errors can be predicted, which a good model's errors cannot.
+
+### A5. Polynomial regression
+
+| degree | p (features) | train RMSE | test RMSE | train R² | train adj. R² | test R² |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8 | 10.003 | 11.192 | 0.610 | 0.606 | 0.580 |
+| 2 | 44 | 6.988 | 8.309 | 0.810 | 0.798 | 0.769 |
+| 3 | 164 | 4.395 | 5.944 | 0.925 | 0.905 | **0.882** |
+| 4 | 494 | 2.332 | 39.188 | 0.979 | 0.945 | **−4.148** |
+
+**I choose degree 3**: it has the lowest test RMSE (5.9 MPa) and the highest test R², and the gap between train and test is still small. At **degree 4** there are 494 features for only 804 training rows, so the model has almost one parameter per two rows. It fits the training set almost perfectly (R² = 0.979) but predicts new mixes terribly (test RMSE 39 MPa, test R² below zero, i.e. worse than predicting the mean). This is overfitting. **The adjusted R² does not protect us**: it is still 0.945 at degree 4, which looks excellent. It only applies a mild penalty for p and is still computed on the training data, so it cannot see what happens on unseen data. Only the test set (or cross-validation) reveals the problem.
+
+### A6. Classification (≥ 40 MPa)
+
+Class proportions: 64.2 % below 40 MPa (0), 35.8 % at or above (1). `stratify=y_class` keeps these proportions in both parts. `strength` is not among the inputs.
+
+**KNN sweep (StandardScaler + KNN):**
+
+| K | 1 | 3 | 5 | 7 | 15 | 25 | 51 | 101 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| train acc. | 0.999 | 0.933 | 0.907 | 0.893 | 0.848 | 0.841 | 0.805 | 0.757 |
+| test acc. | 0.831 | 0.801 | 0.816 | **0.836** | 0.826 | 0.806 | 0.776 | 0.736 |
+
+![KNN sweep](PW4/figures/A6_knn_sweep.png)
+
+**Chosen K = 7.** K = 1 memorises the training set (train 0.999), so it overfits. Large K (51, 101) averages over too many neighbours and underfits, so both accuracies fall. K = 7 has the best test accuracy, with a moderate train/test gap. K = 15 is almost as good and would be an equally defensible choice.
+
+At K = 7: test accuracy **0.836 with the scaler** and **0.821 without**.
+
+**Five different splits** (K = 7, tree depth 5):
+
+| random_state | KNN scaled | KNN unscaled | Tree (depth 5) |
+| --- | ---: | ---: | ---: |
+| 0 | 0.801 | 0.801 | 0.846 |
+| 1 | 0.851 | 0.831 | 0.871 |
+| 2 | 0.826 | 0.831 | 0.866 |
+| 3 | 0.836 | 0.836 | 0.841 |
+| 4 | 0.806 | 0.791 | 0.826 |
+| **mean ± std** | **0.824 ± 0.021** | **0.818 ± 0.020** | **0.850 ± 0.018** |
+
+Only the split changes, yet test accuracy moves by about ±0.02 (5 percentage points from best to worst). So the scaled-vs-unscaled difference (0.015 on one split, 0.006 on average) is **smaller than the spread and not meaningful** here. Differences of one or two percentage points between neighbouring K values are also within the noise. The tree is ahead of KNN on every one of the five splits, so that difference is more likely real, but it is still only about 1.5 standard deviations.
+
+**Decision tree sweep (criterion = "entropy"):**
+
+| max_depth | 1 | 2 | 3 | 4 | 5 | 6 | 8 | None (11) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| leaves | 2 | 4 | 8 | 16 | 26 | 38 | 61 | 80 |
+| train acc. | 0.755 | 0.755 | 0.840 | 0.869 | 0.889 | 0.930 | 0.973 | 0.999 |
+| test acc. | 0.701 | 0.701 | 0.796 | 0.826 | **0.846** | 0.841 | 0.856 | 0.876 |
+
+![Tree sweep](PW4/figures/A6_tree_sweep.png)
+
+As the tree grows, train accuracy climbs to 0.999 but test accuracy grows much more slowly, so **the train–test gap widens** from about 0.04 (depth 3–5) to about 0.12 (unlimited). **I choose max_depth = 5** (26 leaves). The unlimited tree scores 0.03 higher on this one test set, but that is only about 1.5 times the split-to-split spread. It needs 80 leaves and 11 levels, its leaves are often pure on just one or two training rows (so its probabilities are 0 or 1), and nobody can read it. The depth-5 tree keeps most of the accuracy, has a small train/test gap, and can still be inspected and explained to an engineer.
+
+Top two levels of the chosen tree:
+
+```
+|--- age <= 42.00
+|   |--- cement <= 257.70
+|   |--- cement >  257.70
+|--- age >  42.00
+|   |--- superplastic <= 6.41
+|   |--- superplastic >  6.41
+```
+
+**Root question: "is the sample older than 42 days?"** This makes physical sense: cement keeps hydrating for weeks, so a young sample often has not yet reached 40 MPa whatever its recipe. The next questions are also physical: young concrete needs a lot of cement to be strong already, and in old concrete superplasticizer, which allows less water and so a lower w/c ratio, separates strong from weak mixes.
+
+### A7. The metrics that matter
+
+| Model (threshold) | TP | FP | FN | TN | accuracy | precision | recall | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| KNN K = 7 (0.5) | 54 | 15 | 18 | 114 | 0.836 | 0.783 | 0.750 | 0.766 |
+| Tree depth 5 (0.5) | 58 | 17 | 14 | 112 | 0.846 | 0.773 | 0.806 | 0.789 |
+| KNN K = 7 (**0.9**, chosen) | 18 | 1 | 54 | 128 | 0.726 | 0.947 | 0.250 | 0.396 |
+
+On a construction site the **dangerous mistake is a false positive**: the model says a mix reaches 40 MPa, the engineer uses it in a structure, and in reality it is weaker. A false negative only means a good mix is rejected or re-tested, which costs money, not safety. FP is controlled by **precision** = TP / (TP + FP).
+
+Threshold study for KNN (K = 7):
+
+| threshold | TP | FP | FN | TN | precision | recall | F1 | accuracy |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.3 | 61 | 23 | 11 | 106 | 0.726 | 0.847 | 0.782 | 0.831 |
+| 0.5 | 54 | 15 | 18 | 114 | 0.783 | 0.750 | 0.766 | 0.836 |
+| 0.7 | 39 | 11 | 33 | 118 | 0.780 | 0.542 | 0.639 | 0.781 |
+| 0.9 | 18 | 1 | 54 | 128 | 0.947 | 0.250 | 0.396 | 0.726 |
+
+With K = 7 the probabilities can only be multiples of 1/7, so t = 0.7 means "at least 5 of 7 neighbours are strong" and t = 0.9 means "all 7 neighbours are strong". **I choose t = 0.9**: only 1 of the 129 weak test mixes is wrongly accepted (precision 0.95). At 0.7 there are still 11 false positives, and precision barely improves over 0.5. **The price of the safer threshold** is recall: only 25 % of the mixes that really reach 40 MPa are accepted, so 54 good mixes would be sent for extra testing or redesign, and accuracy and F1 drop. For a safety decision I accept that cost. In practice the model would be a pre-screen, and the accepted mixes would still be checked by crushing test cylinders.
+
+The final table is saved to `results/A_metrics.csv`.
+
+### A8. Which ingredients matter?
+
+| feature | raw coef. | standardised coef. (MPa per SD) | tree importance | perm. KNN (ΔF1) | perm. tree (ΔF1) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| cement | 0.1166 | **12.12** | **0.253** | **0.166** | **0.170** |
+| slag | 0.0980 | 8.44 | 0.036 | 0.056 | 0.009 |
+| ash | 0.0846 | 5.44 | 0.037 | 0.015 | 0.000 |
+| water | −0.1317 | −2.84 | 0.095 | 0.069 | 0.012 |
+| superplastic | **0.3301** | 1.96 | 0.165 | 0.066 | **0.188** |
+| coarse_agg | 0.0155 | 1.19 | 0.011 | 0.037 | 0.002 |
+| fine_agg | 0.0206 | 1.67 | 0.091 | 0.081 | 0.072 |
+| age | 0.1106 | 6.89 | **0.313** | **0.177** | 0.165 |
+
+(Permutation importances are averaged over 20 shuffles; their standard deviations, 0.01–0.04, are in `results/A_importance.csv`.)
+
+![Feature importance](PW4/figures/A8_importance.png)
+
+- **Raw vs standardised coefficients.** By |raw coefficient| the ranking is superplastic > water > cement > age > …, but by |standardised coefficient| it is cement > slag > age > ash > water > superplastic. A raw coefficient is "MPa per kg/m³", so an ingredient that only varies over a few kg/m³ (superplasticizer, SD ≈ 6) gets a large coefficient even if it moves the strength little in practice. Cement varies by about 104 kg/m³, so its small per-kg coefficient adds up to 12 MPa per standard deviation. Standardised coefficients measure the effect of a *typical* change, so they can be compared.
+- **Agreement.** All methods place **cement** and **age** in the top three. The tree methods also put **superplasticizer** high, while the linear model puts slag high instead. The linear model cannot see the strong non-linear effect of age, and it gives water a smaller weight than it really has.
+- **Water–cement ratio and age.** The ranking is broadly consistent with the engineers' rule. Cement and age come out on top everywhere. Water has a negative coefficient and sizeable tree and KNN importance. Superplasticizer matters because its job is to reduce the water needed, i.e. to lower w/c. No single column *is* the w/c ratio, so its effect is spread over cement, water and superplasticizer (the bonus below fixes this).
+- **Causation.** No. Importance measures how much the *model* relies on a feature to predict in *this* data, not what happens if you change the recipe. As in PW3, inputs are correlated (superplasticizer is used together with low water and high cement), so a model can credit one ingredient for the effect of another. Only a controlled experiment, changing one ingredient and keeping the others fixed, shows a causal effect.
+
+### Bonus — let physics choose the features
+
+| features (plain linear regression) | p | test R² | test RMSE (MPa) |
+| --- | ---: | ---: | ---: |
+| raw features | 8 | 0.580 | 11.19 |
+| age → log(age) | 8 | 0.804 | 7.65 |
+| age → log(age), water → w/b = water / (cement + slag + ash) | 8 | 0.806 | 7.60 |
+
+Replacing age by log(age) alone raises test R² from 0.58 to 0.80 with still **8** features. That beats the degree-2 polynomial (44 features, test R² 0.769) and is not far from degree 3 (164 features, 0.882). Adding Abrams' w/b ratio helps a little more. **Domain knowledge buys accuracy far more cheaply than model flexibility**: one physically correct transformation does what dozens of blind polynomial terms do, keeps the model readable, and carries no risk of the degree-4 blow-up.
+
+## Session B — Wine chemistry (unsupervised learning)
+
+Data: Forina, M. et al. (1988), *Wine* [Dataset], UCI Machine Learning Repository, <https://doi.org/10.24432/C5PC7J>, loaded with `sklearn.datasets.load_wine`.
+
+### B1. Data
+
+According to `wine.DESCR`, the data are the results of a chemical analysis of **178 wines grown in the same region of Italy** from **three different cultivars** (59, 71 and 48 wines). For each wine, **13 constituents** were measured: alcohol, malic acid, ash, alkalinity of ash, magnesium, total phenols, flavanoids, non-flavanoid phenols, proanthocyanins, colour intensity, hue, OD280/OD315 of diluted wines (a protein/phenol absorbance ratio) and proline (an amino acid). There are no missing values. The cultivar labels were set aside until B6.
+
+From `X.describe()`: **proline** has by far the largest range and standard deviation (278–1680, SD ≈ 315), followed by **magnesium** (70–162, SD ≈ 14) and alkalinity of ash (SD ≈ 3.3). The smallest are **non-flavanoid phenols** (SD ≈ 0.12), **hue** (SD ≈ 0.23) and **ash** (SD ≈ 0.27). The spreads differ by a factor of about 2500.
+
+### B2. PCA on raw data
+
+PC1 of the raw data explains **99.8 %** of the variance, and its loadings are proline 0.9998, magnesium 0.018, with everything else below 0.005 in absolute value. **Proline dominates PC1** simply because its numbers are the biggest: its variance (≈ 99 000) is hundreds of times that of any other column, and PCA without scaling looks for the direction of largest variance in raw units. I **would not accept** this PC1 as "the main chemical difference between the wines". It is just the proline axis, and it reflects the unit (mg/L) rather than chemistry. If proline were measured in g/L, it would disappear from PC1.
+
+### B3. Scale, then PCA
+
+After `StandardScaler` every column has mean 0 and standard deviation 1.
+
+| | PC1 | PC2 | PC3 | PC4 | PC5 | PC6 | PC7 | PC8 | PC9 | PC10 | PC11 | PC12 | PC13 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ratio | 0.362 | 0.192 | 0.111 | 0.071 | 0.066 | 0.049 | 0.042 | 0.027 | 0.022 | 0.019 | 0.017 | 0.013 | 0.008 |
+| cumulative | 0.362 | 0.554 | 0.665 | 0.736 | 0.802 | 0.851 | 0.893 | **0.920** | 0.942 | 0.962 | 0.979 | 0.992 | 1.000 |
+
+![Scree plot](PW4/figures/B3_scree.png)
+
+**8 components** are needed to keep 90 % of the variance. The **PC1–PC2 plane keeps 55.4 %**. Now the variance is spread over many components, as expected when no single unit dominates.
+
+| feature | PC1 | | feature | PC2 |
+| --- | ---: | --- | --- | ---: |
+| flavanoids | +0.423 | | colour intensity | +0.530 |
+| total phenols | +0.395 | | alcohol | +0.484 |
+| OD280/OD315 | +0.376 | | proline | +0.365 |
+| proanthocyanins | +0.313 | | ash | +0.316 |
+| hue | +0.297 | | magnesium | +0.300 |
+| proline | +0.287 | | malic acid | +0.225 |
+| alcohol | +0.144 | | … (near 0) | |
+| magnesium | +0.142 | | OD280/OD315 | −0.164 |
+| … (near 0) | | | hue | −0.279 |
+| alkalinity of ash | −0.239 | | | |
+| malic acid | −0.245 | | | |
+| non-flavanoid phenols | −0.299 | | | |
+
+- **PC1 is a "phenolic richness" axis.** Wines on the positive side are rich in flavanoids, total phenols, proanthocyanins and OD280/OD315 (polyphenols, the tannin and colour compounds from skins and seeds), with a higher hue. Wines on the negative side have more non-flavanoid phenols, malic acid (a sour acid) and alkalinity of ash: they are poorer in polyphenols and more acidic.
+- **PC2 is a "strength and colour" axis.** The positive side has deep colour intensity, more alcohol, proline, ash and magnesium (a concentrated, full-bodied wine). The negative side has a higher hue and OD280/OD315, i.e. lighter, less alcoholic wines.
+
+![Wines on PC1–PC2](PW4/figures/B3_pc_scatter.png)
+
+By eye I would guess **three groups**: one on the left (low PC1), one on the right (high PC1, high PC2) and one at the bottom in the middle (low PC2). Together they form a kind of "V" shape.
+
+### B4. K-Means
+
+**(a) k = 3, n_init = 1, random_state = 0…7:**
+
+| random_state | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| inertia | 1277.93 | 1278.76 | 1277.93 | 1277.93 | 1279.97 | 1278.76 | 1282.46 | 1278.76 |
+
+The values differ because K-Means only finds a **local** minimum of the inertia. Each run starts from different random centres and then repeats assign/update steps until nothing changes, so different starts can stop in slightly different partitions. `n_init=10` runs the whole algorithm 10 times from 10 different starts and **keeps the run with the lowest inertia** (here 1277.93), so the result is much less dependent on luck.
+
+**(b) Elbow (n_init = 10, random_state = 0):**
+
+| k | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| inertia | 2314.0 | 1659.0 | 1277.9 | 1180.7 | 1110.4 | 1044.5 | 996.0 | 944.6 | 913.2 | 864.6 |
+| drop | — | 655.0 | 381.1 | 97.2 | 70.3 | 65.9 | 48.5 | 51.4 | 31.4 | 48.6 |
+
+![Elbow plot](PW4/figures/B4_elbow.png)
+
+**I choose k = 3.** Going from 2 to 3 clusters still removes 381 units of inertia, but going from 3 to 4 removes only 97, and every further cluster gains even less. That is the elbow. It also matches the three groups seen by eye in B3. **Inertia cannot be minimised directly**: it always decreases when k grows and reaches 0 at k = 178, where every wine is its own cluster. Minimising it would always choose the largest k and tell us nothing about real groups.
+
+### B5. What are the clusters?
+
+Cluster sizes: **65, 51, 62**.
+
+| measurement | cluster 0 | cluster 1 | cluster 2 |
+| --- | ---: | ---: | ---: |
+| alcohol (%) | 12.25 | 13.13 | 13.68 |
+| malic acid | 1.90 | 3.31 | 2.00 |
+| ash | 2.23 | 2.42 | 2.47 |
+| alkalinity of ash | 20.06 | 21.24 | 17.46 |
+| magnesium | 92.74 | 98.67 | 107.97 |
+| total phenols | 2.25 | 1.68 | 2.85 |
+| flavanoids | 2.05 | 0.82 | 3.00 |
+| non-flavanoid phenols | 0.36 | 0.45 | 0.29 |
+| proanthocyanins | 1.62 | 1.15 | 1.92 |
+| colour intensity | 2.97 | 7.23 | 5.45 |
+| hue | 1.06 | 0.69 | 1.07 |
+| OD280/OD315 | 2.80 | 1.70 | 3.16 |
+| proline | 510 | 619 | 1100 |
+
+- **Cluster 0 (65 wines): light wines.** They have the lowest alcohol (12.3 %), the palest colour (intensity 3.0), low proline and magnesium, and average phenols.
+- **Cluster 1 (51 wines): dark, acidic, phenol-poor wines.** They have the most malic acid and the deepest colour (7.2), but the fewest flavanoids (0.8), total phenols and proanthocyanins, and the lowest hue and OD280/OD315.
+- **Cluster 2 (62 wines): rich, strong wines.** They have the highest alcohol (13.7 %), very high proline (1100), the most flavanoids and total phenols, high magnesium and low alkalinity of ash.
+
+![Clusters on PC1–PC2](PW4/figures/B5_clusters.png)
+
+The colours match the three groups seen by eye. Cluster 1 is on the low-PC1 (phenol-poor) side, cluster 2 is at high PC1 and PC2 (phenol-rich and strong), and cluster 0 is at low PC2 (light).
+
+### B6. The reveal
+
+Crosstab for K-Means on the scaled data (rows = true cultivar, columns = cluster):
+
+| cultivar \ cluster | 0 | 1 | 2 |
+| --- | ---: | ---: | ---: |
+| 0 | 0 | 0 | **59** |
+| 1 | **65** | 3 | 3 |
+| 2 | 0 | **48** | 0 |
+
+| K-Means version (k = 3) | agreement |
+| --- | ---: |
+| (i) scaled data (13 features) | **0.966** |
+| (ii) raw, unscaled data | 0.702 |
+| (iii) PC1 + PC2 of the scaled data | **0.966** |
+
+- **(i) Scaled data: 0.966.** Only 6 of 178 wines (all cultivar 1) land in the "wrong" cluster. Every measurement contributes on equal terms, so the clusters follow the real chemical differences.
+- **(ii) Raw data: 0.702.** As B2 showed, the raw distances are almost entirely proline distances. K-Means therefore just cuts the proline axis into low, medium and high. Cultivar 0 has high proline, but cultivars 1 and 2 overlap in proline and get mixed up.
+- **(iii) PC1 + PC2: 0.966.** Even though this plane keeps only 55 % of the variance (B3), it is the part of the variance that separates the cultivars. The other 45 % is mostly within-cultivar variation and noise, so dropping it costs nothing here: again 6 wines are misplaced, all from cultivar 1, and the score is the same.
+
+K-Means never saw the labels and still recovered the three cultivars with about 97 % agreement. So **the three grape varieties are chemically distinct**: their differences in phenolic content (flavanoids, phenols), colour, alcohol and proline are large compared with the variation between wines of the same cultivar, and the chemistry alone is enough to tell them apart. Cluster 2 corresponds to cultivar 0, cluster 0 to cultivar 1 and cluster 1 to cultivar 2.
+
+### Bonus — what do labels buy you?
+
+| supervised model (test_size = 0.25, stratified) | test accuracy |
+| --- | ---: |
+| StandardScaler + KNN(5), all 13 features | 0.933 |
+| StandardScaler + PCA(2) + KNN(5) | 0.933 |
+
+The supervised accuracy (0.933 on 45 test wines, i.e. 3 errors) is in the same range as the unsupervised agreement (0.966). For this dataset the labels add little, because the cultivars already form well-separated groups. **The comparison is not completely fair:** the agreement was computed on the *same* 178 wines that K-Means was fitted on, and by matching each cluster to its best cultivar *after* seeing the labels. The supervised accuracy is measured on 45 *unseen* wines, after training on only 133, and one test wine changes it by 2.2 percentage points. The two numbers answer different questions ("do the groups exist?" vs "can I classify a new wine?") on different data.
+
+## B7. Snakemake
+
+| rule | needs | produces |
+| --- | --- | --- |
+| `all` | `results/A_metrics.csv`, `results/B_agreement.csv` | — |
+| `fetch` | — | `data/concrete.csv` |
+| `session_a` | `data/concrete.csv`, `sessionA.py` | `results/A_metrics.csv` |
+| `session_b` | `sessionB.py` | `results/B_agreement.csv` |
+
+1. **`snakemake -n` (dry run)** after deleting `data/` and `results/` plans 4 jobs: `fetch`, `session_a`, `session_b` and `all`. It works backwards from the targets of `all`: `A_metrics.csv` needs `session_a`, which needs `data/concrete.csv`, so `fetch` must run first. `session_b` does not depend on anything else, so it can run in any order. Nothing is executed.
+2. **`rm -rf data results` then `snakemake --cores 1`** runs all 4 steps (`session_b`, `fetch`, `session_a`, `all`), recreates the missing folders and rebuilds every file.
+3. **Running the same command again** prints *"Nothing to be done (all requested files are present and up to date)."* Every output exists and is newer than all of its inputs, so no rule needs to run again.
+4. **Changing K from 7 to 15 in `sessionA.py`** and running again reruns only **`session_a`** (reason: *"Updated input files: sessionA.py"*) and then `all`. `session_b` does not rerun, because none of its inputs changed. **`fetch` does not rerun**, because it does not have `sessionA.py` among its inputs and its output, `data/concrete.csv`, still exists. The data are not downloaded again for a change in the analysis, which is exactly why the download was kept in its own script. (I then set K back to 7 and reran, so the committed results use K = 7.)
+
+The one command that reproduces all of PW4:
+
+```bash
+cd PW4 && snakemake --cores 1
+```
+
+## PW4 data sources
+
+- Yeh, I.-C. (1998). *Concrete Compressive Strength* [Dataset]. UCI Machine Learning Repository. <https://doi.org/10.24432/C5PK67>
+- Forina, M., Leardi, R., Armanino, C., & Lanteri, S. (1988). *Wine* [Dataset]. UCI Machine Learning Repository. <https://doi.org/10.24432/C5PC7J>
