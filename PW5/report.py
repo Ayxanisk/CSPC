@@ -11,7 +11,7 @@ import pandas as pd
 
 events = pd.read_csv("results/events.csv")
 
-lines = ["Earthquake report (PW5)", "=" * 23, ""]
+lines = ["Earthquake summary (PW5)", "=" * 24, ""]
 for _, e in events.iterrows():
     lines += [
         f"Record {e['record']}:",

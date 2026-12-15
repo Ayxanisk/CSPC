@@ -1,5 +1,5 @@
-Earthquake report (PW5)
-=======================
+Earthquake summary (PW5)
+========================
 
 Record seismogram_A.csv:
   P-wave arrives at 108.42 s and S-wave at 144.08 s (S-P time 35.66 s).
