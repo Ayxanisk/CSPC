@@ -500,3 +500,142 @@ cd PW4 && snakemake --cores 1
 
 - Yeh, I.-C. (1998). *Concrete Compressive Strength* [Dataset]. UCI Machine Learning Repository. <https://doi.org/10.24432/C5PK67>
 - Forina, M., Leardi, R., Armanino, C., & Lanteri, S. (1988). *Wine* [Dataset]. UCI Machine Learning Repository. <https://doi.org/10.24432/C5PC7J>
+
+# PW5 — Signal processing: where was the earthquake, and how strong?
+
+Everything in PW5 is reproduced by one command:
+
+```bash
+conda activate cspc
+cd PW5
+python steps.py          # steps 1–8 on seismogram A: all figures and numbers
+snakemake --cores 1      # steps 9–10: results/events.csv and results/report.txt
+```
+
+`steps.py` works through steps 1–8 on `data/seismogram_A.csv` and saves every figure to `figures/`. `analyse.py` contains the finished system as one function, `analyse(csv_file)`, which is run unchanged on both records. `report.py` turns the table into a short text report. Each record has the columns `time_s`, `Z`, `N`, `E` (ground velocity in m/s, 100 samples per second, 300 s long). In this region $v_P = 6.2$ km/s and $v_S = 3.6$ km/s.
+
+## 1. Look at the record
+
+![Raw seismogram A](PW5/figures/step1_raw.png)
+
+The record has **30,000 samples at fs = 100 Hz (300 s)**. For the first ~108 s nothing seems to happen. Then a first, weaker shaking starts at about 108 s. It is **clearest on Z** (up to about 4 mm/s), while N and E barely move. At about 144 s a second, much stronger shaking starts, and it is **largest on the horizontal channels**: N reaches 14.0 mm/s and E reaches 14.8 mm/s, against 5.7 mm/s on Z. After that the motion slowly dies out over about 100 s.
+
+![First 60 s](PW5/figures/step1_zoom_first60s.png)
+
+**The station is not still before the earthquake.** Zoomed in, all three channels show a slow, regular oscillation with a period of about 6–7 s and an amplitude of about 0.006 mm/s, with fine high-frequency noise on top. That is about 2000 times smaller than the earthquake, but it is never zero. This is the background noise of the station (the microseism, see step 2).
+
+## 2. The spectrum
+
+![FFT against index and against fftfreq](PW5/figures/step2a_fft_index_vs_freq.png)
+
+**(a)** Plotted against the array index, the FFT is just 30,000 numbers with two peaks at the two ends, and the x-axis has no physical meaning. `np.fft.fftfreq(N, d=1/fs)` gives the **frequency in Hz of every element**. The step is $1/(N\,\Delta t) = 1/300 = 0.0033$ Hz. The first half of the array holds 0 → +50 Hz, and the second half holds the **negative** frequencies −50 → 0 Hz. That is why the large values at the right end of the index plot are really low frequencies next to 0 Hz. The spectrum is **mirrored around 0 Hz because the signal is real**. For a real signal $X(-f)$ is the complex conjugate of $X(f)$, so $|X(-f)| = |X(f)|$: the negative half carries no new information, and only the positive half is needed for the amplitude. This is also why the amplitude is multiplied by 2.
+
+![Log–log spectra](PW5/figures/step2b_spectrum_loglog.png)
+
+**(b)** The quiet part (first 60 s) is **strongest at about 0.1–0.4 Hz, with a peak at 0.15 Hz** (a period of ~6.7 s, the oscillation seen in step 1). This is the microseism. Above ~0.5 Hz the noise drops to a flat floor of about $10^{-5}$ mm/s. The earthquake raises the whole spectrum, but compared with the noise it adds most of its energy **between about 0.5 and 10 Hz**. In that band the power is 10⁷ times (0.5–1 and 5–10 Hz) to 5 × 10⁷ times (1–2 Hz) higher than during the quiet part. In the microseism band (0.1–0.5 Hz) it is only about 10⁵ times higher, because the noise is already strong there. Above ~10 Hz the earthquake spectrum falls steeply towards the noise floor.
+
+## 3. The inverse transform and a manual band-pass filter
+
+**(a)** `np.allclose(np.fft.ifft(np.fft.fft(Z)).real, Z)` returns **True**: going to frequencies and back gives exactly the original signal. Filtering in the frequency domain relies on this. We change only the frequencies we want to remove (set to zero) and transform back. Because the round trip is lossless, everything we did *not* touch comes back unchanged, so the only change in the signal is the band we deleted.
+
+**(b)** `bandpass(x, fs, a, b)` keeps only $a \le |f| \le b$ and is applied to Z, N and E with **a = 0.5 Hz and b = 10 Hz**:
+- **a = 0.5 Hz** is just above the microseism peak (0.1–0.4 Hz), where the station noise is strongest. Below 0.5 Hz the noise is high, and above it the noise drops to the floor.
+- **b = 10 Hz**: above 10 Hz the earthquake spectrum falls quickly towards the noise floor, so frequencies above 10 Hz add mostly noise, not earthquake signal. Between 0.5 and 10 Hz the signal-to-noise ratio is highest (step 2).
+
+![Band-pass filter](PW5/figures/step3_bandpass.png)
+
+**(c)** `Z - clean` ("what was removed") shows two things:
+- the **slow microseism oscillation** before the earthquake, which is now gone from the filtered trace;
+- above all, **large, slow waves of up to ~3 mm/s between about 145 and 175 s**, with a period of about 6 s (0.16 Hz). These are the long-period **surface waves** that arrive after the S-wave.
+
+There is also a little high-frequency energy (> 10 Hz) at the sharp P onset. The filter removed the low frequencies, so the surface waves are mostly gone from the filtered Z; for picking the P and S arrivals this does not matter. Cutting the spectrum sharply also produces small ripples in the filtered trace before the P arrival. They are tiny compared with the arrival itself.
+
+## 4. The envelope
+
+![Envelopes](PW5/figures/step4_envelopes.png)
+
+The envelope is the moving average of |x|. With **0.5 s** (50 samples), the Z envelope shows two clear bursts, at P and at S, and the horizontal envelope $\sqrt{N^2+E^2}$ is small at P and huge at S (about 8 mm/s).
+- **Too short (0.05 s = 5 samples):** the "envelope" follows every single oscillation and is very spiky. It drops almost to zero between peaks, so a threshold can be crossed by one random spike, and the maximum used for the threshold is a single spike.
+- **Too long (5 s):** the envelope is very smooth but **smeared in time**. It starts rising up to 2.5 s *before* the real onset (the centred window already sees the arrival), the sharp P onset becomes a slow ramp, and the peaks are flattened. The arrival time is blurred and shifted.
+
+0.5 s is a compromise: smooth enough to ignore single oscillations, short enough to keep the onset sharp.
+
+## 5. Arrival times
+
+$t_P$ = first time the filtered Z envelope exceeds 5 % of its maximum; $t_S$ = first time after $t_P + 2$ s that the horizontal envelope exceeds 10 % of its maximum:
+
+| | time (s) |
+| --- | ---: |
+| $t_P$ | **108.42** |
+| $t_S$ | **144.08** |
+| maximum of the horizontal envelope (`find_peaks`) | 152.03 (other peaks at 146.73 and 158.06) |
+
+![Arrivals marked](PW5/figures/step5_arrivals_zoom.png)
+
+The maximum of the horizontal envelope comes **about 8 s after $t_S$**. An arrival time is the moment the wave *arrives*, i.e. when the shaking starts. The time of the largest shaking depends on how the energy builds up in the wave train (several phases, reflections and scattering pile up after the first arrival), not on the travel time. Using the maximum would make $t_S - t_P$ too long (43.6 s instead of 35.7 s), and the distance would come out **374 km instead of 306 km**, i.e. 22 % too far.
+
+## 6. How far away was the earthquake?
+
+$$R = \frac{t_S - t_P}{\frac{1}{v_S} - \frac{1}{v_P}} = \frac{35.66\ \text{s}}{0.11649\ \text{s/km}} = \mathbf{306.1\ km}$$
+
+- **Uncertainty:** 1 s in $t_S$ changes R by $1/0.11649 = $ **8.6 km**, so R lies between about 297 and 315 km (±3 %).
+- **Origin time:** $t_0 = t_P - R/v_P = 108.42 - 306.1/6.2 = $ **59.04 s** after the start of the record. The earthquake happened at about 59 s, while the station was still quiet. The P-wave needed ~49 s and the S-wave ~85 s to reach it.
+
+## 7. The spectrogram
+
+![Spectrogram](PW5/figures/step7_spectrogram.png)
+
+The spectrogram (raw Z, `nperseg = 256`, shown up to 10 Hz) shows each part of the record:
+- **Before P:** only weak energy, in the lowest row (microseism).
+- **P-wave (≈ 108 s):** sudden broadband energy up to 10 Hz. Mean frequency in the first 8 s ≈ **2.9 Hz**, the **highest** of the three.
+- **S-wave (≈ 144 s):** the strongest energy, but shifted to lower frequencies (mean ≈ 1.4 Hz).
+- **Surface waves (≈ 150–220 s):** energy concentrated in the lowest rows (< 1 Hz), lasting long after the S-wave. These are the slow, long-period waves found in step 3, so they arrive with the **lowest** frequencies.
+
+With 256 samples (2.56 s) per piece, the frequency rows are 0.39 Hz apart, so the surface waves at ~0.16 Hz fall into the lowest row and cannot be resolved more finely. That is the trade-off between time and frequency resolution. **What the spectrogram adds:** the single spectrum of step 2 sums the whole record, so it shows *which* frequencies are present but not *when*. The microseism before the event, the P-wave, the S-wave and the surface waves all end up in one curve. The spectrogram separates them in time, so we can see the frequency content change as each wave type arrives.
+
+## 8. The magnitude
+
+PGV = maximum of $\sqrt{N^2 + E^2}$ on the raw record = **1.5105 cm/s** (at t = 152.2 s), so
+
+$$M = \frac{\log_{10} 1.5105 + \log_{10} 306.1 + 1.0}{0.55} = \mathbf{6.66}$$
+
+- **Why $\log_{10} R$:** ground motion decreases as the waves spread out with distance. The formula assumes PGV ∝ 1/R, and adding $\log_{10} R$ corrects for it, so the same earthquake gets the same M at every station. If it were ignored, the same earthquake recorded **twice as far away** would have half the PGV and would get a magnitude lower by $\log_{10}2 / 0.55 = $ **0.55**, as if it were a smaller earthquake.
+- **One magnitude unit larger** at the same distance: $\log_{10}$ PGV must increase by 0.55, so PGV is multiplied by $10^{0.55} = 3.55$, giving **5.36 cm/s**. With this regional calibration (factor 0.55), one magnitude unit means ~3.5 times larger *velocity*, not exactly 10 times.
+
+## 9. The whole system
+
+`analyse(csv_file)` performs steps 3–8 with fixed settings (0.5–10 Hz, 0.5 s window, 5 % / 10 % levels) and is run unchanged on both records. `results/events.csv`:
+
+| record | $t_P$ (s) | $t_S$ (s) | $t_S - t_P$ (s) | R (km) | origin time (s) | PGV (cm/s) | M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| seismogram_A | 108.42 | 144.08 | 35.66 | 306.1 | 59.04 | 1.5105 | **6.66** |
+| seismogram_B | 84.25 | 102.43 | 18.18 | **156.1** | 59.08 | 0.5711 | 5.36 |
+
+`report.py` writes a summary of each earthquake to `results/report.txt`.
+- **Earthquake B was closer** (156 km, about half the distance of A).
+- **Earthquake A was stronger** (M 6.7 against 5.4): although it was twice as far away, its PGV was 2.6 times larger.
+
+I checked the automatic picks for B on a plot, and they sit at the start of the P and S shaking, just as for A. Both origin times are ≈ 59 s, so both records start about one minute before their earthquake.
+
+## 10. Snakemake
+
+| rule | needs | produces |
+| --- | --- | --- |
+| `all` | `results/events.csv`, `results/report.txt` | — |
+| `analyse` | `data/seismogram_A.csv`, `data/seismogram_B.csv`, `analyse.py` | `results/events.csv` |
+| `report` | `results/events.csv`, `report.py` | `results/report.txt` |
+
+- **(a)** After `rm -rf results`, `snakemake --cores 1` runs `analyse`, then `report`, then `all` (3 of 3 steps). Snakemake recreates `results/` by itself.
+- **(b)** Running it again prints *"Nothing to be done (all requested files are present and up to date)."* Both outputs exist and are newer than all of their inputs.
+- **(c)** After changing only the wording of the summary in `report.py` (the title "Earthquake report" became "Earthquake summary"), **only `report` reruns** (reason: *Updated input files: report.py*), followed by `all`. `analyse` does not rerun, because none of its inputs changed.
+- **(d)** After changing the cut-off b from 10 to 12 Hz in `analyse.py`, **`analyse` reruns and then `report` reruns as well**, because its input `events.csv` was rebuilt. The picks moved by only ±0.02 s and R by ±0.2 km, so the result is robust to the choice of b. This is what we want from a pipeline. A change in the analysis must propagate to everything downstream, so the report can never describe old numbers. A change that only affects the text does not redo the expensive analysis. Snakemake decides this from the file dependencies alone. (I then set b back to 10 Hz and reran, so the committed results use 0.5–10 Hz.)
+
+The one command that reproduces the earthquake table and report:
+
+```bash
+cd PW5 && snakemake --cores 1
+```
+
+## PW5 data source
+
+`seismogram_A.csv` and `seismogram_B.csv` are the three-component records supplied on Moodle for the practical.
